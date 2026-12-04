@@ -1,3 +1,11 @@
+splitdnsd (0.5.2) unstable; urgency=medium
+
+  * The vhost set survives restarts: it is kept in vhosts.json under
+    [cache] dir and restored at startup; until the first fetch succeeds,
+    the feed is retried after 2s, doubling up to the poll interval.
+
+ -- gutschke <gutschke@users.noreply.github.com>  Fri, 04 Dec 2026 11:58:00 -0800
+
 splitdnsd (0.5.1) unstable; urgency=medium
 
   * TSIG host scopes are claims: a host listed in any key's hosts may be

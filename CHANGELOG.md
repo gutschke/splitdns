@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.5.2] — 2026-12-04
+
 ### Fixed
 - **The vhost set survives restarts.** A resolver that started before the reverse proxy
   was reachable had an empty vhost set until the next poll, five minutes later, and
@@ -220,7 +222,8 @@ mDNS helper, and the optional `splitdnsd-selfbuild` unattended security-rebuild 
   an adversarial chaos suite, and a golden-parity harness. CI gates on vet, govulncheck,
   golangci-lint, race tests, short fuzz, and a pristine/no-attribution scan.
 
-[Unreleased]: https://github.com/gutschke/splitdns/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/gutschke/splitdns/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/gutschke/splitdns/releases/tag/v0.5.2
 [0.5.1]: https://github.com/gutschke/splitdns/releases/tag/v0.5.1
 [0.5.0]: https://github.com/gutschke/splitdns/releases/tag/v0.5.0
 [0.4.0]: https://github.com/gutschke/splitdns/releases/tag/v0.4.0
