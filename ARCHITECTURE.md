@@ -46,7 +46,8 @@ Background workers build new snapshots and publish them by storing an
   start serve last-known data immediately (fail-static).
 - **mDNS source** maintains the `*.local` view from received announcements (LRU +
   TTL bounded) and republishes on change.
-- **vhost feed** fetches the internal reverse proxy's redirect set.
+- **vhost feed** fetches the internal reverse proxy's redirect set; the last set is
+  persisted and restored on start, like the warm cache (fail-static).
 
 All of these run under a **supervisor** that provides panic recovery with capped
 backoff, progress-based stall detection (it restarts a worker that deadlocks without

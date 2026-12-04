@@ -179,6 +179,11 @@ never extends an entry's life, and restoring never triggers DDNS write-back.
 .TP
 .B feed
 \fIhost:port\fR of the reverse proxy's virtual-host feed (newline-separated names).
+Polled every 5 minutes. The last set fetched is kept in \fIvhosts.json\fR under
+\fB[cache] dir\fR (mode 0600) and restored at startup, so a resolver that starts before
+the proxy is reachable keeps redirecting the proxy's names instead of serving their public
+answers. Until the first fetch after a start succeeds, it is retried after 2s, doubling up
+to the poll interval. A saved set for a different \fBfeed\fR address is ignored.
 .TP
 .B proxy_v4 ", " proxy_v6
 Reverse-proxy addresses the naked domain, \fIwww\fR, and known virtual hosts are
@@ -390,7 +395,8 @@ then honored only on a loopback bind.
 .SH "[cache]"
 .TP
 .B dir
-Directory for the versioned-JSON warm-start cache. Default \fB"/var/lib/splitdns"\fR.
+Directory for the versioned-JSON warm-start cache (mirrored zones, the vhost set, and
+the trusted mDNS store). Default \fB"/var/lib/splitdns"\fR.
 .TP
 .B answers
 Boolean. Enable the forward-path answer cache: forwarded (non-local) responses are

@@ -295,6 +295,17 @@ func main() {
 	var feed *vhost.Feed
 	if cfg.VHost.Feed != "" {
 		feed = vhost.New(cfg.VHost.Feed, cfg.Zones.Local, func(m string) { slog.Info(m) })
+		// Keep the last set across restarts: if the proxy is not reachable yet when the
+		// resolver starts, its names keep redirecting instead of falling back to their
+		// public answers until the first fetch succeeds.
+		if cfg.Cache.Dir != "" {
+			feed.Persist(filepath.Join(cfg.Cache.Dir, "vhosts.json"))
+			if n, err := feed.Load(); err != nil {
+				slog.Warn("vhost: restore failed", "err", err)
+			} else if n > 0 {
+				slog.Info("vhost: restored saved set", "names", n)
+			}
+		}
 	}
 	vhostProvider := func() map[string]bool {
 		if feed != nil {

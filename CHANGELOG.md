@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- **The vhost set survives restarts.** A resolver that started before the reverse proxy
+  was reachable had an empty vhost set until the next poll, five minutes later, and
+  answered the proxy's names with their public records in the meantime. The last fetched
+  set is now kept in `vhosts.json` under `[cache] dir` and restored at startup, and until
+  the first fetch succeeds it is retried after 2s, doubling up to the poll interval.
+
 ## [0.5.1] — 2026-11-22
 
 ### Security
