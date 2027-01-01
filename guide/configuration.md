@@ -30,10 +30,13 @@ tcp  = true
 
 - **`private-auto`** (default) binds every *local-scope* address on the host — RFC 1918
   / ULA / loopback / link-local — and never a global one. Convenient, but it binds
-  **all** such addresses, including secondaries.
+  **all** such addresses, including secondaries. The list is taken once, at startup, so an
+  address assigned later needs a restart. An IPv6 address that is assigned but still
+  undergoing duplicate address detection is included; it answers once detection finishes.
 - **`explicit`** binds exactly the `addresses` you list. Use this when you want the
   daemon on **one specific address** — e.g. to run it in parallel with an existing
-  resolver during validation (see [deployment.md](deployment.md)).
+  resolver during validation (see [deployment.md](deployment.md)). Every address must be
+  usable when the daemon starts; if one is not, the daemon exits with an error.
 
 > Binding `:53` needs `CAP_NET_BIND_SERVICE`; the packaged systemd unit grants it.
 

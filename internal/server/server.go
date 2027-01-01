@@ -39,6 +39,7 @@ type Config struct {
 	ReadTimeout time.Duration   // TCP read timeout (default 2s)
 	IdleTimeout time.Duration   // TCP idle timeout (default 5s)
 	Context     context.Context // daemon lifetime; per-request forwards derive from it (default Background)
+	Binder      netmatch.Binder // opens the :53 sockets; use netmatch.BinderFor(listen mode)
 	QueryBudget time.Duration   // per-request forward deadline (default 2s, design §3 SLO; D4)
 	// OnDemand (nil = disabled) solicits an unknown local host over mDNS on a LocalMiss and
 	// waits briefly, then the handler re-resolves against the reloaded view. It is bounded by
@@ -428,7 +429,7 @@ func (s *Server) refuse(w dns.ResponseWriter, req *dns.Msg, rcode int) {
 func (s *Server) Start(addrs []string, udp, tcp bool) error {
 	for _, addr := range addrs {
 		if udp {
-			pc, err := net.ListenPacket(netmatch.ListenNetwork("udp", addr), addr)
+			pc, err := s.cfg.Binder.ListenPacket(addr)
 			if err != nil {
 				return fmt.Errorf("server: udp %s: %w", addr, err)
 			}
@@ -437,7 +438,7 @@ func (s *Server) Start(addrs []string, udp, tcp bool) error {
 			go func() { _ = srv.ActivateAndServe() }()
 		}
 		if tcp {
-			l, err := net.Listen(netmatch.ListenNetwork("tcp", addr), addr)
+			l, err := s.cfg.Binder.Listen(addr)
 			if err != nil {
 				return fmt.Errorf("server: tcp %s: %w", addr, err)
 			}

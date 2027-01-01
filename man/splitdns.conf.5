@@ -19,7 +19,10 @@ Controls which local addresses the :53 server binds.
 .B mode
 String. \fB"private-auto"\fR (default) binds only local-scope addresses
 (RFC 1918, ULA, loopback, link-local) and never global addresses.
-\fB"explicit"\fR binds exactly the addresses in \fBaddresses\fR.
+The set is determined once, at startup; an IPv6 address still undergoing duplicate
+address detection is included and answers once detection finishes.
+\fB"explicit"\fR binds exactly the addresses in \fBaddresses\fR, and startup fails if one
+of them cannot be bound.
 .TP
 .B addresses
 Array of \fIhost:port\fR strings. Required when \fBmode = "explicit"\fR. As with

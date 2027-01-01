@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+- **Startup no longer fails on an IPv6 address that is not ready yet.** At boot the daemon
+  could start while an address was still undergoing duplicate address detection. Binding it
+  failed with "cannot assign requested address", and the whole resolver stayed down until
+  systemd restarted it two seconds later. In `private-auto` mode IPv6 addresses are now
+  bound right away and answer as soon as the kernel accepts them, for `:53`, DoT and DoH.
+  An `explicit` address this host does not have is still an error.
+
 ## [0.5.3] — 2027-01-01
 
 ### Fixed

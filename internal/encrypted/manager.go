@@ -24,6 +24,7 @@ type Manager struct {
 	log         func(string)
 	readTimeout time.Duration
 	idleTimeout time.Duration
+	binder      netmatch.Binder
 
 	mu       sync.Mutex
 	dnsSrvs  []*dns.Server
@@ -44,13 +45,20 @@ func NewManager(handler dns.Handler, reloader *CertReloader, log func(string)) *
 	}
 }
 
+// WithBinder sets how the listening sockets are opened (see netmatch.BinderFor). Without
+// it, an address this host does not have yet is a bind failure. Call it before StartDoT/StartDoH.
+func (m *Manager) WithBinder(b netmatch.Binder) *Manager {
+	m.binder = b
+	return m
+}
+
 // StartDoT binds a DNS-over-TLS listener on each address (RFC 7858). ActivateAndServe
 // serves the raw listener, so we wrap it with tls.NewListener ourselves. A bind failure
 // on one address is returned; the caller logs and continues (Do53 is unaffected).
 func (m *Manager) StartDoT(addrs []string) error {
 	tlsCfg := m.reloader.tlsConfig("dot")
 	for _, addr := range addrs {
-		raw, err := net.Listen(netmatch.ListenNetwork("tcp", addr), addr)
+		raw, err := m.binder.Listen(addr)
 		if err != nil {
 			return fmt.Errorf("dot %s: %w", addr, err)
 		}
@@ -80,7 +88,7 @@ func (m *Manager) StartDoH(addrs []string, path string) error {
 	}
 	tlsCfg := m.reloader.tlsConfig("h2", "http/1.1")
 	for _, addr := range addrs {
-		raw, err := net.Listen(netmatch.ListenNetwork("tcp", addr), addr)
+		raw, err := m.binder.Listen(addr)
 		if err != nil {
 			return fmt.Errorf("doh %s: %w", addr, err)
 		}

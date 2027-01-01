@@ -401,6 +401,7 @@ func main() {
 		Forwarder: fwd,
 		Cache:     ansCache,
 		QueryLog:  queryLog,
+		Binder:    netmatch.BinderFor(cfg.Listen.Mode),
 		Context:   ctx, // per-request forwards cancel on shutdown; 2s budget (D4)
 		Log:       func(m string) { slog.Warn(m) },
 	}
@@ -696,7 +697,8 @@ func startEncrypted(ctx context.Context, cfg config.Config, handler *server.Serv
 		slog.Error("encrypted: certificate unavailable — DoT/DoH disabled, Do53 unaffected", "err", err)
 		return nil, nil
 	}
-	mgr := encrypted.NewManager(handler, reloader, func(m string) { slog.Info(m) })
+	mgr := encrypted.NewManager(handler, reloader, func(m string) { slog.Info(m) }).
+		WithBinder(netmatch.BinderFor(encListenMode(cfg)))
 	dotUp, dohUp := false, false
 	if ec.DoT.Enabled {
 		if addrs, aerr := encListenAddrs(cfg, ec.DoT.Port); aerr != nil {
@@ -998,15 +1000,20 @@ func sanMatches(sans []string, adn string) bool {
 	return false
 }
 
+// encListenMode is the encrypted front-end's listen mode: its own, else [listen]'s.
+func encListenMode(cfg config.Config) string {
+	if cfg.Encrypted.Mode != "" {
+		return cfg.Encrypted.Mode
+	}
+	return cfg.Listen.Mode
+}
+
 // encListenAddrs resolves the encrypted front-end's bind set for one transport port.
 // Unlike [listen], explicit encrypted addresses are bare IPs (the port comes from
 // dot.port/doh.port), so we append it here; private-auto enumeration appends it already.
 func encListenAddrs(cfg config.Config, port int) ([]string, error) {
 	ec := cfg.Encrypted
-	mode := ec.Mode
-	if mode == "" {
-		mode = cfg.Listen.Mode
-	}
+	mode := encListenMode(cfg)
 	if mode == "explicit" {
 		out := make([]string, 0, len(ec.Addresses))
 		for _, h := range ec.Addresses {
