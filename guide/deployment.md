@@ -66,7 +66,8 @@ ship a live config and does not start the service.
 Start from the minimal config (mode 1: forwarder + local names, no account, no token):
 
 ```sh
-sudo cp /usr/share/doc/splitdnsd/splitdnsd.minimal.toml /etc/splitdns/splitdnsd.toml
+sudo install -m 0640 -g splitdns /usr/share/doc/splitdnsd/splitdnsd.minimal.toml \
+  /etc/splitdns/splitdnsd.toml
 sudoedit /etc/splitdns/splitdnsd.toml     # set [zones].reverse to your LAN
 sudo -u splitdns splitdnsd -config /etc/splitdns/splitdnsd.toml -check-config
 ```

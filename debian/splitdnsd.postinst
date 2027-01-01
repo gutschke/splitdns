@@ -6,7 +6,17 @@ if [ "$1" = "configure" ]; then
     adduser --system --no-create-home --ingroup splitdns \
       --home /var/lib/splitdns --shell /usr/sbin/nologin splitdns
   fi
-  install -d -m 0750 -o splitdns -g splitdns /etc/splitdns
+  # /etc/splitdns is 0751 so that an ACME deploy user can reach its own tls/ directory
+  # without joining the splitdns group, which can read the secrets. Up to 0.5.2 it was
+  # 0750, which also hid world-readable entries in it (a config copied with plain cp, and
+  # any secret inlined there). Close those before opening the directory. The service read
+  # them as "other", so it gets them through the group instead. Only on that transition:
+  # afterwards their modes are the administrator's choice.
+  if [ -n "$(find /etc/splitdns -maxdepth 0 ! -perm -001 2>/dev/null)" ]; then
+    find /etc/splitdns -mindepth 1 -maxdepth 1 \( -type f -o -type d \) -perm /007 \
+      -exec chgrp splitdns {} \; -exec chmod o-rwx {} \;
+  fi
+  install -d -m 0751 -o splitdns -g splitdns /etc/splitdns
   install -d -m 0750 -o splitdns -g splitdns /etc/splitdns/secrets
   install -d -m 0700 -o splitdns -g splitdns /var/lib/splitdns
   if [ ! -e /etc/splitdns/splitdnsd.toml ]; then

@@ -34,7 +34,15 @@ from your existing ACME setup (this sidesteps the private-IP trust problem entir
 2. Have your ACME **deploy-hook** copy the cert + key into a directory readable by the
    service user, e.g. `/etc/splitdns/tls/`, with the **key mode `0400 splitdns:splitdns`**.
    (Do *not* point `splitdnsd` at `/etc/letsencrypt/live/…` — the `splitdns` user can't
-   traverse it.)
+   traverse it.) If the hook runs as its own unprivileged user, give that user the
+   directory, not membership in group `splitdns`, which can read the secrets:
+
+   ```sh
+   sudo install -d -m 2750 -o <deploy-user> -g splitdns /etc/splitdns/tls
+   ```
+
+   The setgid bit gives new files the group `splitdns`; the hook then writes the key with
+   mode `0640`. `/etc/splitdns` itself is `0751`, so the deploy user can pass through it.
 3. `splitdnsd` hot-reloads on `SIGHUP` or file change; it validates the new cert before
    swapping and never serves an expired one.
 
