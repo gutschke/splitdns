@@ -1,3 +1,11 @@
+splitdnsd (0.5.3) unstable; urgency=medium
+
+  * /etc/splitdns is 0751 instead of 0750, so that an unprivileged ACME
+    deploy user can still reach /etc/splitdns/tls after an upgrade.
+    World-readable entries in it are closed to others first.
+
+ -- gutschke <gutschke@users.noreply.github.com>  Fri, 01 Jan 2027 12:00:00 -0800
+
 splitdnsd (0.5.2) unstable; urgency=medium
 
   * The vhost set survives restarts: it is kept in vhosts.json under

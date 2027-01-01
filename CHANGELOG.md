@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.5.3] — 2027-01-01
+
+### Fixed
+- **Certificate deploy hooks keep working across upgrades.** The package reset
+  `/etc/splitdns` to `0750` on every upgrade, so an unprivileged ACME deploy user could no
+  longer reach `/etc/splitdns/tls`, and the next renewal failed. The directory is now
+  `0751`: others can pass through it but not list it; `secrets/` stays `0750`. On the
+  first upgrade, world-readable files and directories directly in `/etc/splitdns` are
+  given to group `splitdns` and closed to others, so that nothing the old mode hid
+  becomes readable.
+
 ## [0.5.2] — 2026-12-04
 
 ### Fixed
@@ -222,7 +233,8 @@ mDNS helper, and the optional `splitdnsd-selfbuild` unattended security-rebuild 
   an adversarial chaos suite, and a golden-parity harness. CI gates on vet, govulncheck,
   golangci-lint, race tests, short fuzz, and a pristine/no-attribution scan.
 
-[Unreleased]: https://github.com/gutschke/splitdns/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/gutschke/splitdns/compare/v0.5.3...HEAD
+[0.5.3]: https://github.com/gutschke/splitdns/releases/tag/v0.5.3
 [0.5.2]: https://github.com/gutschke/splitdns/releases/tag/v0.5.2
 [0.5.1]: https://github.com/gutschke/splitdns/releases/tag/v0.5.1
 [0.5.0]: https://github.com/gutschke/splitdns/releases/tag/v0.5.0
