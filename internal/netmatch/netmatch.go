@@ -8,6 +8,7 @@
 package netmatch
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -175,7 +176,7 @@ func IsDDNSEligible(addr netip.Addr) bool {
 // "private-auto" it enumerates local interface addresses and keeps only
 // local-scope ones (skipping global/GUA); loopback is always included so the
 // daemon is reachable locally. With mode "explicit" it returns the configured
-// addresses joined with port. The bool-keyed map dedups addresses.
+// addresses as they are.
 func SelectListenAddrs(mode string, explicit []string, port int) ([]string, error) {
 	switch mode {
 	case "explicit":
@@ -183,57 +184,78 @@ func SelectListenAddrs(mode string, explicit []string, port int) ([]string, erro
 		out = append(out, explicit...)
 		return out, nil
 	case "", "private-auto":
-		ifaces, err := net.Interfaces()
-		if err != nil {
-			return nil, fmt.Errorf("netmatch: enumerate interfaces: %w", err)
+		// An interface that cannot be read is skipped: serving the others beats not starting.
+		addrs, _, err := LocalScopeAddrs()
+		if err != nil && len(addrs) == 0 {
+			return nil, err
 		}
-		seen := map[string]bool{}
-		out := []string{}
-		add := func(a netip.Addr) {
-			ap := netip.AddrPortFrom(a, uint16(port)).String()
-			if !seen[ap] {
-				seen[ap] = true
-				out = append(out, ap)
-			}
-		}
-		for _, iface := range ifaces {
-			// A down interface has no usable bind address; skip it so we
-			// don't try to bind an address that will EINVAL/EADDRNOTAVAIL.
-			if iface.Flags&net.FlagUp == 0 {
-				continue
-			}
-			addrs, err := iface.Addrs()
-			if err != nil {
-				continue
-			}
-			for _, ia := range addrs {
-				pfx, ok := ia.(*net.IPNet)
-				if !ok {
-					continue
-				}
-				a, ok := netip.AddrFromSlice(pfx.IP)
-				if !ok {
-					continue
-				}
-				a = a.Unmap()
-				if !IsLocalScope(a) {
-					continue
-				}
-				// IPv6 link-local addresses are only bindable with their
-				// interface scope (zone); a bare bind fails with EINVAL.
-				// InterfaceAddrs() drops the zone, so attach it here.
-				if a.Is6() && a.IsLinkLocalUnicast() {
-					a = a.WithZone(iface.Name)
-				} else {
-					a = a.WithZone("")
-				}
-				add(a)
-			}
+		out := make([]string, 0, len(addrs))
+		for _, a := range addrs {
+			out = append(out, netip.AddrPortFrom(a.Addr, uint16(port)).String())
 		}
 		return out, nil
 	default:
 		return nil, fmt.Errorf("netmatch: unknown listen mode %q", mode)
 	}
+}
+
+// LocalAddr is a local-scope address of this host.
+type LocalAddr struct {
+	Addr netip.Addr // link-local IPv6 carries its interface name as the zone
+	// IfIndex is the interface index, set for link-local IPv6 only. Sockets on such an
+	// address are tied to the index, not the name: after an interface is recreated under
+	// the same name, Addr is unchanged but the old socket no longer receives anything.
+	IfIndex int
+}
+
+// LocalScopeAddrs returns the local-scope addresses of all interfaces that are up, without
+// duplicates. complete is false if some could not be read (err says why); an address missing
+// from an incomplete list may still exist.
+func LocalScopeAddrs() (out []LocalAddr, complete bool, err error) {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil, false, fmt.Errorf("netmatch: enumerate interfaces: %w", err)
+	}
+	var errs []error
+	seen := map[netip.Addr]bool{}
+	for _, iface := range ifaces {
+		// A down interface has no usable bind address; skip it so we
+		// don't try to bind an address that will EINVAL/EADDRNOTAVAIL.
+		if iface.Flags&net.FlagUp == 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("netmatch: addresses of %s: %w", iface.Name, err))
+			continue
+		}
+		for _, ia := range addrs {
+			pfx, ok := ia.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			a, ok := netip.AddrFromSlice(pfx.IP)
+			if !ok {
+				continue
+			}
+			la := LocalAddr{Addr: a.Unmap()}
+			if !IsLocalScope(la.Addr) {
+				continue
+			}
+			// IPv6 link-local addresses are only bindable with their
+			// interface scope (zone); a bare bind fails with EINVAL.
+			// Addrs() drops the zone, so attach it here.
+			if la.Addr.Is6() && la.Addr.IsLinkLocalUnicast() {
+				la.Addr = la.Addr.WithZone(iface.Name)
+				la.IfIndex = iface.Index
+			}
+			if !seen[la.Addr] {
+				seen[la.Addr] = true
+				out = append(out, la)
+			}
+		}
+	}
+	return out, len(errs) == 0, errors.Join(errs...)
 }
 
 // ListenNetwork returns base ("tcp" or "udp") with the address-family suffix

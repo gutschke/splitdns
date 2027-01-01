@@ -12,8 +12,8 @@
 
 [listen]
 # "private-auto" (default) binds only local-scope addresses (RFC1918, ULA,
-# loopback, link-local) and never global ones. "explicit" binds exactly the
-# addresses listed.
+# loopback, link-local) and never global ones, following address changes while the
+# daemon runs. "explicit" binds exactly the addresses listed.
 mode = "private-auto"
 # addresses = ["192.0.2.1:53", "[2001:db8::1]:53"]   # mode="explicit"
 port = 53

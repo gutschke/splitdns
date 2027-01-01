@@ -30,9 +30,16 @@ tcp  = true
 
 - **`private-auto`** (default) binds every *local-scope* address on the host — RFC 1918
   / ULA / loopback / link-local — and never a global one. Convenient, but it binds
-  **all** such addresses, including secondaries. The list is taken once, at startup, so an
-  address assigned later needs a restart. An IPv6 address that is assigned but still
-  undergoing duplicate address detection is included; it answers once detection finishes.
+  **all** such addresses, including secondaries. It follows changes: an
+  address assigned while the daemon runs is served within a few seconds, and one that stays
+  gone for about ten seconds is released. If a new address cannot be bound, the daemon logs
+  that, keeps trying, and goes on serving the others. An IPv6 address still undergoing
+  duplicate address detection is included; it answers once detection finishes.
+
+  This includes interfaces that other software creates, such as VM and container bridges. A
+  DNS server that software runs there (libvirt's dnsmasq, for example) normally starts first
+  and keeps the port, but if it restarts later it can find `:53` taken. Use `explicit` on
+  such a host.
 - **`explicit`** binds exactly the `addresses` you list. Use this when you want the
   daemon on **one specific address** — e.g. to run it in parallel with an existing
   resolver during validation (see [deployment.md](deployment.md)). Every address must be

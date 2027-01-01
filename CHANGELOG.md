@@ -13,6 +13,15 @@ All notable changes to this project are documented here. The format is based on
   systemd restarted it two seconds later. In `private-auto` mode IPv6 addresses are now
   bound right away and answer as soon as the kernel accepts them, for `:53`, DoT and DoH.
   An `explicit` address this host does not have is still an error.
+- **`private-auto` follows address changes.** The daemon now starts answering on a
+  local-scope address assigned after startup within a few seconds, and stops listening on
+  one that was removed, for `:53`, DoT and DoH. This used to need a restart. The DDR address
+  hints follow along unless `ipv4_hint`/`ipv6_hint` set them. If a new address cannot be
+  bound, that is logged and retried, and everything else keeps serving. This also means the
+  daemon claims `:53` on interfaces created later; use `explicit` where that is unwanted.
+- **DDR hints no longer include link-local addresses.** The automatic hints, and so the
+  ADN's AAAA records, listed the host's `fe80::` addresses. A client cannot connect to those
+  without knowing the interface, so it could waste time on them before trying a usable one.
 
 ## [0.5.3] — 2027-01-01
 

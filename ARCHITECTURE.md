@@ -112,6 +112,7 @@ internal/ddns        isolated dynamic-DNS writer + audit
 internal/forwarder   DoT/cleartext forwarder + per-upstream circuit breaker
 internal/supervisor  worker supervision + sd_notify watchdog
 internal/config      TOML config + validation
+internal/listenwatch adds/releases private-auto listeners as host addresses change
 internal/netmatch    CIDR/scope matching   internal/revzone  reverse-zone derivation
 internal/cfapi       Cloudflare REST client   internal/model  immutable snapshot types
 ```

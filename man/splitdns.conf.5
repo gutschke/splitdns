@@ -19,7 +19,9 @@ Controls which local addresses the :53 server binds.
 .B mode
 String. \fB"private-auto"\fR (default) binds only local-scope addresses
 (RFC 1918, ULA, loopback, link-local) and never global addresses.
-The set is determined once, at startup; an IPv6 address still undergoing duplicate
+The set follows address changes while the daemon runs: a new address is served within a few
+seconds, and a removed one is released after about ten. An address that cannot be bound is
+logged and retried without affecting the others. An IPv6 address still undergoing duplicate
 address detection is included and answers once detection finishes.
 \fB"explicit"\fR binds exactly the addresses in \fBaddresses\fR, and startup fails if one
 of them cannot be bound.
@@ -447,7 +449,8 @@ clients auto-upgrade. Advertised only while a valid certificate is loaded. Defau
 .TP
 .B ipv4_hint\fR, \fBipv6_hint
 Override the DDR address hints (and the ADN's A/AAAA). Empty uses the encrypted
-listeners' own bound addresses.
+listeners' own bound addresses, except loopback and link-local, and follows them when
+they change.
 .TP
 .B [encrypted.dot]
 \fBenabled\fR (default \fBtrue\fR) and \fBport\fR (default \fB853\fR) for the DoT listener.

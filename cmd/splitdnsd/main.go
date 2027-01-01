@@ -26,6 +26,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -40,6 +41,7 @@ import (
 	"github.com/gutschke/splitdns/internal/encrypted"
 	"github.com/gutschke/splitdns/internal/forwarder"
 	"github.com/gutschke/splitdns/internal/hostinfo"
+	"github.com/gutschke/splitdns/internal/listenwatch"
 	"github.com/gutschke/splitdns/internal/loglimit"
 	"github.com/gutschke/splitdns/internal/mdns"
 	"github.com/gutschke/splitdns/internal/mirror"
@@ -368,6 +370,22 @@ func main() {
 		}
 		return time.Since(newest)
 	}
+	// In private-auto mode the listeners follow the host's addresses. The watcher can only be
+	// built once the startup listeners are open, which is after the supervisor starts.
+	watchReady := make(chan *listenwatch.Watcher, 1)
+	if listenAuto(cfg.Listen.Mode) || (cfg.Encrypted.Enabled && listenAuto(encListenMode(cfg))) {
+		var watcher *listenwatch.Watcher // kept across worker restarts: it knows what is open
+		workers = append(workers, supervisor.Worker{Name: "listen", Run: func(ctx context.Context, progress func()) {
+			if watcher == nil {
+				select {
+				case watcher = <-watchReady:
+				case <-ctx.Done():
+					return
+				}
+			}
+			watcher.Run(ctx, progress)
+		}})
+	}
 	sup := supervisor.New(supervisor.Options{
 		Liveness: liveness, SnapshotAge: snapshotAge,
 		HardCeiling: 10 * time.Minute, TripCeiling: 20 * time.Minute, BuilderName: "mirror",
@@ -421,8 +439,14 @@ func main() {
 	// re-synced on cert reload (SIGHUP / mtime), so a client is never sent to a dead port.
 	var encMgr *encrypted.Manager
 	var encReloader *encrypted.CertReloader
+	var resyncDDR func()
 	if cfg.Encrypted.Enabled {
-		encMgr, encReloader = startEncrypted(ctx, cfg, srv, builder, &st.ddr)
+		encMgr, encReloader, resyncDDR = startEncrypted(ctx, cfg, srv, builder, &st.ddr)
+	}
+	watchReady <- listenwatch.New(watchTargets(cfg, srv, listen, encMgr), resyncDDR)
+	listenNow := func() []string { return listen }
+	if listenAuto(cfg.Listen.Mode) {
+		listenNow = func() []string { return addrStrings(srv.BoundAddrs()) }
 	}
 
 	// Tell systemd (Type=notify) that startup is complete and :53 is bound. Fired after the
@@ -473,7 +497,7 @@ func main() {
 			return buildEncStatus(cfg, encReloader, encMgr, &st.ddr, st.snapshot.Load, src.View)
 		})
 	}
-	diagSrv.WithTransportQuery(makeTransportQuery(listen, encMgr, cfg))
+	diagSrv.WithTransportQuery(makeTransportQuery(listenNow, encMgr, cfg))
 	// Resolve a client IP to a display name from local data only (mDNS reverse view, then
 	// a cached PTR) — never a fresh network lookup.
 	diagSrv.WithClientNames(func(ip netip.Addr) string {
@@ -689,13 +713,14 @@ func shutdownWithDeadline(grace time.Duration, shut func()) {
 // startEncrypted brings up the opt-in DoT/DoH listeners and wires DDR advertising. It is
 // best-effort: any cert/bind failure logs and it returns whatever came up (possibly nil),
 // never blocking Do53. The DDR advert is (re)published only while a valid cert is loaded
-// and is re-synced on cert reload (mtime poll + SIGHUP).
-func startEncrypted(ctx context.Context, cfg config.Config, handler *server.Server, builder *mirror.Builder, ddr *atomic.Pointer[model.DDRAdvert]) (*encrypted.Manager, *encrypted.CertReloader) {
+// and is re-synced on cert reload (mtime poll + SIGHUP). The returned func (nil without DDR)
+// re-syncs it after the listeners have changed.
+func startEncrypted(ctx context.Context, cfg config.Config, handler *server.Server, builder *mirror.Builder, ddr *atomic.Pointer[model.DDRAdvert]) (*encrypted.Manager, *encrypted.CertReloader, func()) {
 	ec := cfg.Encrypted
 	reloader, err := encrypted.NewCertReloader(ec.CertFile, ec.KeyFile, func(m string) { slog.Warn(m) })
 	if err != nil {
 		slog.Error("encrypted: certificate unavailable — DoT/DoH disabled, Do53 unaffected", "err", err)
-		return nil, nil
+		return nil, nil, nil
 	}
 	mgr := encrypted.NewManager(handler, reloader, func(m string) { slog.Info(m) }).
 		WithBinder(netmatch.BinderFor(encListenMode(cfg)))
@@ -718,16 +743,26 @@ func startEncrypted(ctx context.Context, cfg config.Config, handler *server.Serv
 			dohUp = true
 		}
 	}
-	if !dotUp && !dohUp {
-		return nil, nil
+	auto := listenAuto(encListenMode(cfg))
+	if !dotUp && !dohUp && !auto { // in auto mode listenwatch keeps trying
+		return nil, nil, nil
 	}
 
+	var resync func()
 	if ec.AdvertiseDDR {
-		v4, v6 := ddrHints(ec, mgr)
 		builder.SetDDRProvider(func() *model.DDRAdvert { return ddr.Load() })
-		resync := func() {
+		var mu sync.Mutex // a cert reload and an address change can coincide
+		resync = func() {
+			mu.Lock()
+			defer mu.Unlock()
+			dotUp, dohUp := dotUp, dohUp
+			if auto {
+				dotUp, dohUp = len(mgr.DoTAddrs()) > 0, len(mgr.DoHAddrs()) > 0
+			}
 			var adv *model.DDRAdvert
-			if reloader.Valid() { // withdraw the advert if the cert lapses (fail-closed)
+			// Withdraw the advert if the cert lapses (fail-closed) or nothing listens.
+			if reloader.Valid() && (dotUp || dohUp) {
+				v4, v6 := ddrHints(ec, mgr)
 				adv = &model.DDRAdvert{ADN: ec.ADNFqdn(), V4Hints: v4, V6Hints: v6}
 				if dotUp {
 					adv.DoT = &model.DDREndpoint{Port: uint16(ec.DoT.Port)}
@@ -754,7 +789,56 @@ func startEncrypted(ctx context.Context, cfg config.Config, handler *server.Serv
 			}
 		}()
 	}
-	return mgr, reloader
+	return mgr, reloader, resync
+}
+
+// listenAuto reports whether a listen mode selects the addresses itself.
+func listenAuto(mode string) bool { return mode != "explicit" }
+
+// watchTargets lists the transports whose listeners follow the host's addresses: those in
+// private-auto mode. listen is what srv was started on; mgr may be nil.
+func watchTargets(cfg config.Config, srv *server.Server, listen []string, mgr *encrypted.Manager) []listenwatch.Target {
+	var ts []listenwatch.Target
+	do53 := func(name string, udp, tcp bool) {
+		ts = append(ts, listenwatch.Target{
+			Name: name, Port: cfg.Listen.Port, Bound: listen,
+			Open:  func(hp string) error { return srv.Start([]string{hp}, udp, tcp) },
+			Close: func(ctx context.Context, hp string) { srv.Stop(ctx, hp, udp, tcp) },
+		})
+	}
+	if listenAuto(cfg.Listen.Mode) {
+		if cfg.Listen.UDP {
+			do53("udp", true, false)
+		}
+		if cfg.Listen.TCP {
+			do53("tcp", false, true)
+		}
+	}
+	if ec := cfg.Encrypted; mgr != nil && listenAuto(encListenMode(cfg)) {
+		if ec.DoT.Enabled {
+			ts = append(ts, listenwatch.Target{
+				Name: "dot", Port: ec.DoT.Port, Bound: addrStrings(mgr.DoTAddrs()),
+				Open:  func(hp string) error { return mgr.StartDoT([]string{hp}) },
+				Close: mgr.StopDoT,
+			})
+		}
+		if ec.DoH.Enabled {
+			ts = append(ts, listenwatch.Target{
+				Name: "doh", Port: ec.DoH.Port, Bound: addrStrings(mgr.DoHAddrs()),
+				Open:  func(hp string) error { return mgr.StartDoH([]string{hp}, ec.DoH.Path) },
+				Close: mgr.StopDoH,
+			})
+		}
+	}
+	return ts
+}
+
+func addrStrings(addrs []net.Addr) []string {
+	out := make([]string, 0, len(addrs))
+	for _, a := range addrs {
+		out = append(out, a.String())
+	}
+	return out
 }
 
 // buildEncStatus assembles the diagnostics view of the encrypted front-end + DDR: cert
@@ -854,20 +938,21 @@ func pubKeyDesc(c *x509.Certificate) string {
 // resolver over Do53/DoT/DoH and reports the answer plus the TLS handshake (so an operator
 // can see exactly why a client fails to upgrade). Encrypted transports report "not enabled"
 // when the front-end is off.
-func makeTransportQuery(listen []string, mgr *encrypted.Manager, cfg config.Config) func(context.Context, string, string, string) diag.TransportResult {
+func makeTransportQuery(listen func() []string, mgr *encrypted.Manager, cfg config.Config) func(context.Context, string, string, string) diag.TransportResult {
 	adn := cfg.Encrypted.ADN
 	dohPath := cfg.Encrypted.DoH.Path
-	do53 := queryTarget(listen)
-	var dotAddr, dohAddr string
-	if mgr != nil {
-		if a := mgr.DoTAddrs(); len(a) > 0 {
-			dotAddr = a[0].String()
-		}
-		if a := mgr.DoHAddrs(); len(a) > 0 {
-			dohAddr = a[0].String()
-		}
-	}
 	return func(ctx context.Context, transport, name, qtype string) diag.TransportResult {
+		// Looked up per query: the listeners can change while the daemon runs.
+		do53 := queryTarget(listen())
+		var dotAddr, dohAddr string
+		if mgr != nil {
+			if a := mgr.DoTAddrs(); len(a) > 0 {
+				dotAddr = a[0].String()
+			}
+			if a := mgr.DoHAddrs(); len(a) > 0 {
+				dohAddr = a[0].String()
+			}
+		}
 		res := diag.TransportResult{Transport: transport, Query: name + "/" + qtype}
 		qt := dns.StringToType[qtype]
 		if qt == 0 {
@@ -1026,7 +1111,8 @@ func encListenAddrs(cfg config.Config, port int) ([]string, error) {
 
 // ddrHints returns the DDR address hints (and thus the ADN A/AAAA) split by family: the
 // explicit config override if set, else the encrypted listeners' own bound addresses,
-// skipping loopback/unspecified.
+// skipping loopback/unspecified and link-local: a hint cannot name an interface, so a
+// client has no way to connect to a link-local address.
 func ddrHints(ec config.EncryptedConfig, mgr *encrypted.Manager) (v4, v6 []netip.Addr) {
 	for _, s := range ec.IPv4Hint {
 		if a, err := netip.ParseAddr(s); err == nil && a.Is4() {
@@ -1048,7 +1134,7 @@ func ddrHints(ec config.EncryptedConfig, mgr *encrypted.Manager) (v4, v6 []netip
 			continue
 		}
 		ip := ap.Addr().Unmap()
-		if ip.IsLoopback() || ip.IsUnspecified() || seen[ip] {
+		if ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || seen[ip] {
 			continue
 		}
 		seen[ip] = true

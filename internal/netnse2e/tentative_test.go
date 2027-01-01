@@ -145,12 +145,14 @@ func startDaemon(t *testing.T, bin, listen, certFile, keyFile string) (logs *syn
 	return logs, done
 }
 
-// Both cases share one build of the binary, the slow part.
+// All cases share one build of the binary, the slow part.
 func TestDaemonListenAddresses(t *testing.T) {
 	netnstest.RequireIsolated(t)
 	bin := buildDaemon(t)
 	t.Run("TentativeAutoAddressStarts", func(t *testing.T) { testStartsWithTentativeAddress(t, bin) })
 	t.Run("WrongExplicitAddressFails", func(t *testing.T) { testExplicitWrongAddressStillFails(t, bin) })
+	t.Run("AutoFollowsAddressChanges", func(t *testing.T) { testFollowsAddressChanges(t, bin) })
+	t.Run("ExplicitIgnoresLateAddresses", func(t *testing.T) { testExplicitIgnoresLateAddresses(t, bin) })
 }
 
 // At boot, network-online.target can be reached while an IPv6 address is still undergoing

@@ -26,12 +26,17 @@ type Manager struct {
 	idleTimeout time.Duration
 	binder      netmatch.Binder
 
-	mu       sync.Mutex
-	dnsSrvs  []*dns.Server
-	httpSrvs []*http.Server
-	bound    []net.Addr
-	dotBound []net.Addr
-	dohBound []net.Addr
+	mu  sync.Mutex
+	dot []listener
+	doh []listener
+}
+
+// listener is one open encrypted socket.
+type listener struct {
+	addr     string   // as passed to StartDoT/StartDoH
+	bound    net.Addr // as bound; differs from addr with port 0
+	sock     net.Listener
+	shutdown func(context.Context) error
 }
 
 // NewManager builds a Manager. handler is the shared query handler (*server.Server).
@@ -70,9 +75,7 @@ func (m *Manager) StartDoT(addrs []string) error {
 			IdleTimeout: func() time.Duration { return m.idleTimeout },
 		}
 		m.mu.Lock()
-		m.dnsSrvs = append(m.dnsSrvs, srv)
-		m.bound = append(m.bound, raw.Addr())
-		m.dotBound = append(m.dotBound, raw.Addr())
+		m.dot = append(m.dot, listener{addr: addr, bound: raw.Addr(), sock: raw, shutdown: srv.ShutdownContext})
 		m.mu.Unlock()
 		go func(s *dns.Server) { _ = s.ActivateAndServe() }(srv)
 		m.log(fmt.Sprintf("encrypted: DoT listening on %s", raw.Addr()))
@@ -105,9 +108,13 @@ func (m *Manager) StartDoH(addrs []string, path string) error {
 		}
 		ln := tls.NewListener(raw, tlsCfg)
 		m.mu.Lock()
-		m.httpSrvs = append(m.httpSrvs, hs)
-		m.bound = append(m.bound, raw.Addr())
-		m.dohBound = append(m.dohBound, raw.Addr())
+		m.doh = append(m.doh, listener{addr: addr, bound: raw.Addr(), sock: raw, shutdown: func(ctx context.Context) error {
+			err := hs.Shutdown(ctx)
+			if err != nil {
+				_ = hs.Close() // drop the connections that did not finish in time
+			}
+			return err
+		}})
 		m.mu.Unlock()
 		go func(s *http.Server, l net.Listener) { _ = s.Serve(l) }(hs, ln)
 		m.log(fmt.Sprintf("encrypted: DoH listening on %s%s", raw.Addr(), path))
@@ -115,36 +122,55 @@ func (m *Manager) StartDoH(addrs []string, path string) error {
 	return nil
 }
 
-// BoundAddrs returns the encrypted listeners' bound addresses (for DDR hints / -check).
-func (m *Manager) BoundAddrs() []net.Addr {
+// StopDoT closes the DoT listener that StartDoT opened on addr, waiting for its connections
+// until ctx ends. All other listeners keep serving.
+func (m *Manager) StopDoT(ctx context.Context, addr string) { m.stop(ctx, &m.dot, addr) }
+
+// StopDoH is StopDoT for DoH.
+func (m *Manager) StopDoH(ctx context.Context, addr string) { m.stop(ctx, &m.doh, addr) }
+
+func (m *Manager) stop(ctx context.Context, lns *[]listener, addr string) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	return append([]net.Addr(nil), m.bound...)
+	var keep, drop []listener
+	for _, l := range *lns {
+		if l.addr == addr {
+			drop = append(drop, l)
+		} else {
+			keep = append(keep, l)
+		}
+	}
+	*lns = keep
+	m.mu.Unlock()
+	for _, l := range drop {
+		_ = l.shutdown(ctx)
+		_ = l.sock.Close() // shutdown leaves it open if the server goroutine has not started yet
+	}
 }
+
+// BoundAddrs returns the encrypted listeners' bound addresses (for DDR hints / -check).
+func (m *Manager) BoundAddrs() []net.Addr { return append(m.DoTAddrs(), m.DoHAddrs()...) }
 
 // DoTAddrs / DoHAddrs return the per-transport bound addresses (for diagnostics).
-func (m *Manager) DoTAddrs() []net.Addr {
+func (m *Manager) DoTAddrs() []net.Addr { return m.addrs(&m.dot) }
+
+func (m *Manager) DoHAddrs() []net.Addr { return m.addrs(&m.doh) }
+
+func (m *Manager) addrs(lns *[]listener) []net.Addr {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return append([]net.Addr(nil), m.dotBound...)
+	out := make([]net.Addr, 0, len(*lns))
+	for _, l := range *lns {
+		out = append(out, l.bound)
+	}
+	return out
 }
 
-func (m *Manager) DoHAddrs() []net.Addr {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return append([]net.Addr(nil), m.dohBound...)
-}
-
-// Shutdown stops all encrypted listeners, bounded by ctx for the HTTP servers.
+// Shutdown stops all encrypted listeners, bounded by ctx.
 func (m *Manager) Shutdown(ctx context.Context) {
 	m.mu.Lock()
-	dnsSrvs := append([]*dns.Server(nil), m.dnsSrvs...)
-	httpSrvs := append([]*http.Server(nil), m.httpSrvs...)
+	lns := append(append([]listener(nil), m.doh...), m.dot...)
 	m.mu.Unlock()
-	for _, s := range httpSrvs {
-		_ = s.Shutdown(ctx)
-	}
-	for _, s := range dnsSrvs {
-		_ = s.Shutdown()
+	for _, l := range lns {
+		_ = l.shutdown(ctx)
 	}
 }

@@ -10,6 +10,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"strings"
@@ -68,8 +69,15 @@ type Server struct {
 	baseCtx context.Context
 	budget  time.Duration
 	mu      sync.Mutex
-	servers []*dns.Server
-	bound   []net.Addr
+	lns     []listener
+}
+
+// listener is one open :53 socket.
+type listener struct {
+	srv   *dns.Server
+	sock  io.Closer
+	addr  string   // as passed to Start
+	bound net.Addr // as bound; differs from addr with port 0
 }
 
 // New builds a Server. Snapshot/View must be non-nil; both may return nil at first
@@ -434,7 +442,7 @@ func (s *Server) Start(addrs []string, udp, tcp bool) error {
 				return fmt.Errorf("server: udp %s: %w", addr, err)
 			}
 			srv := &dns.Server{PacketConn: pc, Handler: s}
-			s.track(srv, pc.LocalAddr())
+			s.track(listener{srv: srv, sock: pc, addr: addr, bound: pc.LocalAddr()})
 			go func() { _ = srv.ActivateAndServe() }()
 		}
 		if tcp {
@@ -443,17 +451,36 @@ func (s *Server) Start(addrs []string, udp, tcp bool) error {
 				return fmt.Errorf("server: tcp %s: %w", addr, err)
 			}
 			srv := &dns.Server{Listener: l, Handler: s, ReadTimeout: s.cfg.ReadTimeout, IdleTimeout: func() time.Duration { return s.cfg.IdleTimeout }}
-			s.track(srv, l.Addr())
+			s.track(listener{srv: srv, sock: l, addr: addr, bound: l.Addr()})
 			go func() { _ = srv.ActivateAndServe() }()
 		}
 	}
 	return nil
 }
 
-func (s *Server) track(srv *dns.Server, addr net.Addr) {
+// Stop closes the UDP and/or TCP listener that Start opened on addr, waiting for queries in
+// progress until ctx ends. All other listeners keep serving.
+func (s *Server) Stop(ctx context.Context, addr string, udp, tcp bool) {
 	s.mu.Lock()
-	s.servers = append(s.servers, srv)
-	s.bound = append(s.bound, addr)
+	var keep, drop []listener
+	for _, l := range s.lns {
+		if isUDP := l.srv.PacketConn != nil; l.addr == addr && (isUDP && udp || !isUDP && tcp) {
+			drop = append(drop, l)
+		} else {
+			keep = append(keep, l)
+		}
+	}
+	s.lns = keep
+	s.mu.Unlock()
+	for _, l := range drop {
+		_ = l.srv.ShutdownContext(ctx)
+		_ = l.sock.Close() // Shutdown leaves it open if the server goroutine has not started yet
+	}
+}
+
+func (s *Server) track(l listener) {
+	s.mu.Lock()
+	s.lns = append(s.lns, l)
 	s.mu.Unlock()
 }
 
@@ -461,16 +488,20 @@ func (s *Server) track(srv *dns.Server, addr net.Addr) {
 func (s *Server) BoundAddrs() []net.Addr {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]net.Addr(nil), s.bound...)
+	out := make([]net.Addr, 0, len(s.lns))
+	for _, l := range s.lns {
+		out = append(out, l.bound)
+	}
+	return out
 }
 
 // Shutdown stops all listeners.
 func (s *Server) Shutdown() {
 	s.mu.Lock()
-	servers := append([]*dns.Server(nil), s.servers...)
+	lns := append([]listener(nil), s.lns...)
 	s.mu.Unlock()
-	for _, srv := range servers {
-		_ = srv.Shutdown()
+	for _, l := range lns {
+		_ = l.srv.Shutdown()
 	}
 }
 
